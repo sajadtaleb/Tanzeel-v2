@@ -1,0 +1,43 @@
+name: Build APK
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unzip project
+        run: |
+          if ls ./*.zip >/dev/null 2>&1; then
+            for z in ./*.zip; do unzip -oq "$z" -d unzipped; done
+          fi
+          f=$(find . -name settings.gradle.kts | head -n1)
+          test -n "$f" || { echo "settings.gradle.kts not found"; exit 1; }
+          echo "DIR=$(dirname "$f")" >> "$GITHUB_ENV"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Prepare signing key
+        env:
+          KS: ${{ secrets.KEYSTORE_BASE64 }}
+          PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          test -n "$KS" && test -n "$PASS" || { echo "Signing secrets are missing"; exit 1; }
+          echo "$KS" | base64 -d > "$DIR/tanzeel.jks"
+          printf 'storeFile=tanzeel.jks\nstorePassword=%s\nkeyAlias=tanzeel\nkeyPassword=%s\n' "$PASS" "$PASS" > "$DIR/keystore.properties"
+      - name: Build
+        run: gradle -p "$DIR" assembleRelease --no-daemon
+      - name: Verify signature
+        run: |
+          signer=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n1)
+          for a in "$DIR"/app/build/outputs/apk/release/*.apk; do "$signer" verify "$a"; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk
+          path: ${{ env.DIR }}/app/build/outputs/apk/release/*.apk
